@@ -12,9 +12,33 @@ else:
     _app = _module.app
 
 
+def _bound_sockets(hosts, port):
+    """One listening socket per address, so the app can be reachable on exactly those (e.g. localhost + tailnet)."""
+    import socket
+
+    socks = []
+    for host in hosts:
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+        sock.listen(2048)
+        sock.set_inheritable(True)
+        socks.append(sock)
+    return socks
+
+
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(_app, **_module.build_uvicorn_run_kwargs())
+    kwargs = _module.build_uvicorn_run_kwargs()
+    # APP_HOSTS=127.0.0.1,100.x.y.z binds only those addresses (APP_HOST binds one, default all interfaces)
+    hosts = [h.strip() for h in os.getenv("APP_HOSTS", "").split(",") if h.strip()]
+    if hosts:
+        sockets = _bound_sockets(hosts, kwargs.pop("port"))
+        kwargs.pop("host", None)
+        uvicorn.Server(uvicorn.Config(_app, **kwargs)).run(sockets=sockets)
+    else:
+        uvicorn.run(_app, **kwargs)
 else:
     sys.modules[__name__] = _module

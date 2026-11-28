@@ -48,7 +48,17 @@ start() {
         systemctl --user start "$UNIT"
     fi
 
+    # listen on localhost (tailscale serve on :443 proxies there) and the tailnet IP only, never the LAN
+    local ts_ip hosts="127.0.0.1"
+    ts_ip="$(tailscale ip -4 2>/dev/null | head -1 || true)"
+    if [[ -n "$ts_ip" ]]; then
+        hosts="$hosts,$ts_ip"
+    else
+        echo "Tailscale isn't up: listening on localhost only." >&2
+    fi
+
     cd "$DIR"
+    APP_HOSTS="$hosts" \
     VLLM_HOST="$MODEL_URL" HELPER_VISION=0 HELPER_DATA_ROOT="$DATA" APP_PORT="$PORT" PYTHONUNBUFFERED=1 \
         setsid nohup "$DIR/.venv/bin/python" app.py >"$LOG" 2>&1 < /dev/null &
     echo $! >"$PIDFILE"
