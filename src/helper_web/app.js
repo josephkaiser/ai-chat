@@ -166,6 +166,66 @@ async function refreshChatList() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// live updates: follow the open chat's event stream (nvim imports, other windows, deletes)
+
+const W = { es: null, chatId: null, retry: null, reload: null };
+
+function watchChat() {
+  const id = S.chatId;
+  if (W.chatId === id && W.es) return;
+  if (W.es) W.es.close();
+  clearTimeout(W.retry);
+  W.es = null;
+  W.chatId = id;
+  if (!id) return;
+  const last = S.chat?.messages?.at(-1)?.id;
+  const es = new EventSource(`/api/chats/${id}/events${last ? `?after=${encodeURIComponent(last)}` : ""}`);
+  es.onmessage = (e) => {
+    try { onChatEvent(id, JSON.parse(e.data)); } catch {}
+  };
+  es.onerror = () => {
+    // reconnect ourselves so ?after= starts from what we have now, not from the first connect
+    es.close();
+    if (W.es !== es) return;
+    W.es = null;
+    W.retry = setTimeout(async () => {
+      if (S.chatId !== id) return;
+      // a chat deleted while we were disconnected answers 404: treat it like a "deleted" event
+      const res = await fetch(`/api/chats/${id}`).catch(() => null);
+      if (res && res.status === 404) return onChatEvent(id, { type: "deleted" });
+      watchChat();
+    }, 3000);
+  };
+  W.es = es;
+}
+
+function onChatEvent(id, ev) {
+  if (id !== S.chatId) return;
+  if (ev.type === "deleted") {
+    if (W.es) W.es.close();
+    W.es = null;
+    W.chatId = null;
+    toast("This chat was deleted");
+    newChat(false);
+    return;
+  }
+  if (S.generating) return;  // our own turn: the end-of-turn reload covers it
+  if (ev.type === "generating") {
+    setStatus(ev.value ? "Replying in another window…" : "");
+    return;
+  }
+  if (ev.type === "message" && S.chat?.messages?.some((m) => m.id === ev.message.id)) return;
+  if (ev.type === "message" || ev.type === "truncated") {
+    clearTimeout(W.reload);
+    W.reload = setTimeout(async () => {
+      if (id !== S.chatId || S.generating) return;
+      await reloadChat({ messages: true }).catch(() => {});
+      refreshChatList();
+    }, 150);
+  }
+}
+
 function newChat(focus = true) {
   if (S.generating) stopGeneration();
   S.chatId = null;
@@ -175,6 +235,7 @@ function newChat(focus = true) {
   store("lastChat", "");
   renderAll();
   refreshChatList();
+  watchChat();
   if (focus) $("#input").focus();
 }
 
@@ -185,6 +246,7 @@ async function ensureChat() {
   S.chat = { ...chat, files: [], memory: "# Memory\n\n" };
   store("lastChat", chat.id);
   refreshChatList();
+  watchChat();
   return chat.id;
 }
 
@@ -203,6 +265,7 @@ async function openChat(id) {
   store("lastChat", id);
   renderAll();
   refreshChatList();
+  watchChat();
   document.getElementById("app").classList.remove("show-sidebar");
 }
 
