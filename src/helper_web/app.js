@@ -894,7 +894,10 @@ document.addEventListener("keydown", (e) => {
 (async function init() {
   await refreshStatus();
   await refreshChatList();
-  const last = store("lastChat");
+  const params = new URLSearchParams(location.search);
+  const linked = params.get("chat");
+  if (linked) history.replaceState(null, "", location.pathname);
+  const last = linked || store("lastChat");
   if (last) await openChat(last);
   else renderAll();
   $("#input").focus();

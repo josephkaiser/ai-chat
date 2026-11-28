@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import mimetypes
 import os
@@ -68,6 +69,91 @@ async def chats() -> List[Dict[str, Any]]:
 @app.post("/api/chats")
 async def create_chat() -> Dict[str, Any]:
     return store.create_chat()
+
+
+class ImportMessage(BaseModel):
+    role: str  # user | assistant (aliases: me, human / agent, llm, model); others are skipped
+    content: str = ""
+    reasoning: Optional[str] = None
+
+
+class ImportBody(BaseModel):
+    messages: List[ImportMessage]
+    source: Optional[str] = None  # stable id of the outside conversation; repeat imports sync into one chat
+    title: Optional[str] = None  # omitted: the model writes one
+
+
+_ROLES = {"user": "user", "me": "user", "human": "user",
+          "assistant": "assistant", "agent": "assistant", "llm": "assistant", "model": "assistant"}
+
+
+def _import_digest(messages: List[Dict[str, str]]) -> str:
+    h = hashlib.sha256()
+    for m in messages:
+        h.update(f"{m['role']}\x00{m['content'].rstrip()}\x01".encode("utf-8"))
+    return h.hexdigest()
+
+
+@app.post("/api/chats/import")
+async def import_chat(body: ImportBody) -> Dict[str, Any]:
+    """Bring an outside conversation (nvim) in as real chat history.
+
+    With `source`, the same conversation always lands in the same chat: send the whole
+    conversation every time and only messages not imported yet are appended. If the earlier
+    messages no longer match (the outside chat was cleared or edited), a fresh chat is started
+    and the old one is kept as it was.
+    """
+    incoming, skipped = [], 0
+    for m in body.messages:
+        role = _ROLES.get(m.role.strip().lower())
+        if not role or not (m.content or "").strip():
+            skipped += 1
+            continue
+        incoming.append({"role": role, "content": m.content, "reasoning": m.reasoning or ""})
+    if sum(len(m["content"]) for m in incoming) > config.EXTRACT_MAX_CHARS:
+        raise HTTPException(413, "conversation too large to import")
+
+    source = (body.source or "").strip()[:200] or None
+    chat, created = None, False
+    if source and (existing := store.find_chat_by_source(source)):
+        old = store.load_chat(existing)
+        state = old.get("import") or {}
+        count = int(state.get("count") or 0)
+        if len(incoming) >= count and _import_digest(incoming[:count]) == state.get("digest"):
+            chat = old
+        else:
+            old["import"] = {**state, "source": None, "detached_from": source}
+            store.save_chat(old)
+    if chat is None:
+        first_user = next((m["content"] for m in incoming if m["role"] == "user"), "Imported chat")
+        chat = store.create_chat(" ".join(first_user.split())[:60] or "Imported chat")
+        chat["import"] = {"source": source, "count": 0, "digest": _import_digest([])}
+        created = True
+    if chat["id"] in _active:
+        raise HTTPException(409, "this chat is generating a reply; try again when it finishes")
+
+    count = int(chat["import"].get("count") or 0)
+    new = incoming[count:]
+    for m in new:
+        extra = {"imported": True}
+        if m["reasoning"]:
+            extra["reasoning"] = m["reasoning"]
+        chat["messages"].append(store.new_message(m["role"], m["content"], **extra))
+    chat["import"].update(count=len(incoming), digest=_import_digest(incoming), at=time.time())
+
+    if body.title and body.title.strip():
+        chat["title"], chat["title_user"] = body.title.strip()[:120], True
+    elif created and incoming and not chat.get("title_user"):
+        first = next((m["content"] for m in incoming if m["role"] == "user"), "")
+        last_user = next((m["content"] for m in reversed(incoming) if m["role"] == "user"), first)
+        last_reply = next((m["content"] for m in reversed(incoming) if m["role"] == "assistant"), "")
+        if last_reply:
+            title = await engine.smart_title(first, last_user, last_reply)
+            if title:
+                chat["title"] = title
+    store.save_chat(chat)
+    return {"id": chat["id"], "url": f"/?chat={chat['id']}", "created": created,
+            "added": len(new), "skipped": skipped, "title": chat["title"]}
 
 
 @app.get("/api/chats/{chat_id}")

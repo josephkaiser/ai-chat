@@ -61,6 +61,21 @@ existing `coding-llm` server, the same one nvim uses (`~/prod/coding_llm/inkling
   `minimal`. Override with `HELPER_INKLING_EFFORT_THINK|FAST|INTERNAL`. Sampling follows the model card: temperature 1.0.
 - `WEBCHAT_PORT`, `INKLING_URL` and `INKLING_UNIT` override the defaults.
 
+### Opening an nvim chat in the web UI
+
+`POST /api/chats/import` brings an outside conversation in as real chat history:
+
+```json
+{"source": "nvim:<stable id of the nvim chat>", "title": "optional",
+ "messages": [{"role": "user", "content": "..."}, {"role": "assistant", "content": "...", "reasoning": "optional"}]}
+```
+
+Returns `{"id", "url": "/?chat=<id>", "created", "added", "skipped", "title"}`; open `http://<host>:8080` + `url`.
+Send the whole conversation every time: with the same `source`, only messages not imported yet are appended, so
+repeat presses reopen one chat. If the earlier messages no longer match (nvim chat cleared or edited), a fresh chat
+starts and the old one is kept. Roles other than user/assistant (system, tool) are skipped; fold tool output into the
+assistant text if it matters. Without `title` the model writes one.
+
 ## Helper Mode (default)
 
 The app now boots a lean, all-purpose helper (`src/python/helper/`, UI in `src/helper_web/`) on

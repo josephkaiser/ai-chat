@@ -96,6 +96,21 @@ def list_chats() -> List[Dict[str, Any]]:
     return out
 
 
+def find_chat_by_source(source: str) -> Optional[str]:
+    """Id of the chat an outside client (e.g. nvim) imported under `source`, if it still exists."""
+    for path in chats_root().iterdir():
+        meta = path / "chat.json"
+        if not meta.is_file():
+            continue
+        try:
+            chat = json.loads(meta.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if (chat.get("import") or {}).get("source") == source:
+            return chat["id"]
+    return None
+
+
 def delete_chat(chat_id: str) -> None:
     with _lock:
         shutil.rmtree(chat_dir(chat_id), ignore_errors=True)
