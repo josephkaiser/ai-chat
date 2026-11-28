@@ -61,20 +61,37 @@ existing `coding-llm` server, the same one nvim uses (`~/prod/coding_llm/inkling
   `minimal`. Override with `HELPER_INKLING_EFFORT_THINK|FAST|INTERNAL`. Sampling follows the model card: temperature 1.0.
 - `WEBCHAT_PORT`, `INKLING_URL` and `INKLING_UNIT` override the defaults.
 
-### Opening an nvim chat in the web UI
+### nvim sync: import, then read web turns back
 
-`POST /api/chats/import` brings an outside conversation in as real chat history:
+**Import** `POST /api/chats/import`:
 
 ```json
 {"source": "nvim:<stable id of the nvim chat>", "title": "optional",
- "messages": [{"role": "user", "content": "..."}, {"role": "assistant", "content": "...", "reasoning": "optional"}]}
+ "messages": [{"role": "user", "content": "..."},
+              {"id": "<server id>", "role": "assistant", "content": "...", "reasoning": "optional"}]}
 ```
 
-Returns `{"id", "url": "/?chat=<id>", "created", "added", "skipped", "title"}`; open `http://<host>:8080` + `url`.
-Send the whole conversation every time: with the same `source`, only messages not imported yet are appended, so
-repeat presses reopen one chat. If the earlier messages no longer match (nvim chat cleared or edited), a fresh chat
-starts and the old one is kept. Roles other than user/assistant (system, tool) are skipped; fold tool output into the
-assistant text if it matters. Without `title` the model writes one.
+Returns `{"chat_id", "id", "url": "/?chat=<id>", "created", "added", "skipped", "title", "message_ids": [...]}`
+(`message_ids`: every message in the chat, in order). Send the whole conversation every time; with the same `source`
+it lands in the same chat. A message with an `id` already in the chat counts as present, whatever its content (an id
+that no longer exists, e.g. deleted in the web UI, is skipped). Messages without an id are matched in order, by
+content, against what was imported before; past that they are appended. If they no longer match (nvim chat cleared
+or edited), a fresh chat starts and the old one is kept. Roles other than user/assistant are skipped. Without
+`title` the model writes one.
+
+**Live sync (read-only)** `GET /api/chats/{id}/events[?after=<message id>]`, server-sent events:
+
+- `{"type": "message", "message": {"id", "role", "content", "origin": "web"|"import", "reasoning"?, "attachments"?}}`
+  once a message is finished (`origin: import` = came in through import; nvim can skip those)
+- `{"type": "generating", "value": true|false}` (the current state is sent on connect)
+- `{"type": "truncated", "from_id": "<id>"}` that message and everything after it were deleted (web edit/retry)
+- `{"type": "deleted"}` the chat was deleted; the stream ends. A deleted chat returns 404 on connect.
+- `: ping` comment every 15 s. Without `after` only new activity is sent; with it, everything after that message
+  (and, if that message was deleted since, the `truncated` it missed first).
+
+**Polling fallback** `GET /api/chats/{id}/messages[?after=<message id>]` →
+`{"messages": [...same shape...], "generating": bool, "truncated_from": "<id>"|null}`, with an `ETag`; send it back as
+`If-None-Match` and an unchanged chat answers 304. 404 once the chat is deleted.
 
 ## Helper Mode (default)
 

@@ -66,7 +66,13 @@ start() {
 
 stop() {
     if running; then
-        kill "$(cat "$PIDFILE")" && rm -f "$PIDFILE"
+        local pid
+        pid="$(cat "$PIDFILE")"
+        kill "$pid"
+        # wait for the port to be released (open sync streams get a 3 s grace in the app)
+        for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+        kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
+        rm -f "$PIDFILE"
         echo "Web chat stopped. ($UNIT left as is.)"
     else
         rm -f "$PIDFILE"

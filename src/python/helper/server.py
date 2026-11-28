@@ -10,10 +10,10 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -26,6 +26,43 @@ app.mount("/static", StaticFiles(directory=str(config.WEB_ROOT)), name="static")
 _gpu_lock = asyncio.Lock()
 _active: Dict[str, engine.Turn] = {}
 _SAFE_NAME = re.compile(r"[^\w.\- ()+@,]")
+
+# Read-only sync for outside clients (nvim): every subscriber to /api/chats/{id}/events gets an
+# asyncio.Event that is set whenever that chat changes; it then re-reads the chat and sends the diff.
+_watchers: Dict[str, set] = {}
+
+
+def _notify(chat_id: str) -> None:
+    for ev in list(_watchers.get(chat_id, ())):
+        ev.set()
+
+
+def _wire_message(m: Dict[str, Any]) -> Dict[str, Any]:
+    out = {"id": m["id"], "role": m["role"], "content": m.get("content") or "",
+           "origin": "import" if m.get("imported") else "web"}
+    if m.get("reasoning"):
+        out["reasoning"] = m["reasoning"]
+    if m.get("attachments"):
+        out["attachments"] = [a["name"] for a in m["attachments"]]
+    return out
+
+
+def _resume_point(chat: Dict[str, Any], after: Optional[str]) -> Tuple[int, Optional[str]]:
+    """Index of the first message the client hasn't seen, plus a truncation it missed (from_id).
+
+    `after` missing: start at the end (live only). `after` deleted since: report the truncation
+    that removed it and resume after the message that preceded it.
+    """
+    ids = [m["id"] for m in chat["messages"]]
+    if not after:
+        return len(ids), None
+    if after in ids:
+        return ids.index(after) + 1, None
+    for t in reversed(chat.get("truncations") or []):
+        if after in t.get("ids", []):
+            prev = t.get("prev_id")
+            return (ids.index(prev) + 1 if prev in ids else 0), t["from_id"]
+    return len(ids), after  # unknown id: drop it and everything after; continue live
 
 
 def _chat_or_404(chat_id: str) -> Dict[str, Any]:
@@ -72,6 +109,7 @@ async def create_chat() -> Dict[str, Any]:
 
 
 class ImportMessage(BaseModel):
+    id: Optional[str] = None  # server id, for messages the client got from this server (sync)
     role: str  # user | assistant (aliases: me, human / agent, llm, model); others are skipped
     content: str = ""
     reasoning: Optional[str] = None
@@ -109,37 +147,63 @@ async def import_chat(body: ImportBody) -> Dict[str, Any]:
         if not role or not (m.content or "").strip():
             skipped += 1
             continue
-        incoming.append({"role": role, "content": m.content, "reasoning": m.reasoning or ""})
+        incoming.append({"id": (m.id or "").strip() or None, "role": role,
+                         "content": m.content, "reasoning": m.reasoning or ""})
     if sum(len(m["content"]) for m in incoming) > config.EXTRACT_MAX_CHARS:
         raise HTTPException(413, "conversation too large to import")
 
+    def plan(chat: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+        """Messages to append, or None if the conversation no longer matches this chat.
+
+        A message with an id is already present when that id is in the chat (unknown ids, e.g.
+        deleted in the web UI since, are skipped). Messages without an id are matched in order,
+        by content, against what was imported before; past the end of that, they are new.
+        """
+        known = {m["id"] for m in chat["messages"]}
+        sent_ids = {m["id"] for m in incoming if m["id"]}
+        before = [m for m in chat["messages"] if m.get("imported") and m["id"] not in sent_ids]
+        new, i = [], 0
+        for m in incoming:
+            if m["id"]:
+                if m["id"] not in known:
+                    new.append(None)  # counted as skipped
+                continue
+            if i < len(before):
+                if _import_digest([m]) != _import_digest([before[i]]):
+                    return None
+                i += 1
+            else:
+                new.append(m)
+        return new
+
     source = (body.source or "").strip()[:200] or None
-    chat, created = None, False
+    chat, created, new = None, False, None
     if source and (existing := store.find_chat_by_source(source)):
         old = store.load_chat(existing)
-        state = old.get("import") or {}
-        count = int(state.get("count") or 0)
-        if len(incoming) >= count and _import_digest(incoming[:count]) == state.get("digest"):
+        new = plan(old)
+        if new is not None:
             chat = old
         else:
-            old["import"] = {**state, "source": None, "detached_from": source}
+            old["import"] = {**(old.get("import") or {}), "source": None, "detached_from": source}
             store.save_chat(old)
+            _notify(old["id"])
     if chat is None:
         first_user = next((m["content"] for m in incoming if m["role"] == "user"), "Imported chat")
         chat = store.create_chat(" ".join(first_user.split())[:60] or "Imported chat")
-        chat["import"] = {"source": source, "count": 0, "digest": _import_digest([])}
+        chat["import"] = {"source": source}
         created = True
+        new = [m for m in incoming]  # a fresh chat takes everything, ids or not
     if chat["id"] in _active:
         raise HTTPException(409, "this chat is generating a reply; try again when it finishes")
 
-    count = int(chat["import"].get("count") or 0)
-    new = incoming[count:]
+    skipped += sum(1 for m in new if m is None)
+    new = [m for m in new if m is not None]
     for m in new:
         extra = {"imported": True}
         if m["reasoning"]:
             extra["reasoning"] = m["reasoning"]
         chat["messages"].append(store.new_message(m["role"], m["content"], **extra))
-    chat["import"].update(count=len(incoming), digest=_import_digest(incoming), at=time.time())
+    chat["import"]["at"] = time.time()
 
     if body.title and body.title.strip():
         chat["title"], chat["title_user"] = body.title.strip()[:120], True
@@ -152,8 +216,10 @@ async def import_chat(body: ImportBody) -> Dict[str, Any]:
             if title:
                 chat["title"] = title
     store.save_chat(chat)
-    return {"id": chat["id"], "url": f"/?chat={chat['id']}", "created": created,
-            "added": len(new), "skipped": skipped, "title": chat["title"]}
+    _notify(chat["id"])
+    return {"id": chat["id"], "chat_id": chat["id"], "url": f"/?chat={chat['id']}", "created": created,
+            "added": len(new), "skipped": skipped, "title": chat["title"],
+            "message_ids": [m["id"] for m in chat["messages"]]}
 
 
 @app.get("/api/chats/{chat_id}")
@@ -190,6 +256,7 @@ async def delete_chat(chat_id: str) -> Dict[str, Any]:
     if chat_id in _active:
         _active[chat_id].cancelled = True
     store.delete_chat(chat_id)
+    _notify(chat_id)
     return {"ok": True}
 
 
@@ -202,9 +269,14 @@ async def truncate_messages(chat_id: str, message_id: str) -> Dict[str, Any]:
     idx = next((i for i, m in enumerate(chat["messages"]) if m["id"] == message_id), None)
     if idx is None:
         raise HTTPException(404, "message not found")
+    log = chat.setdefault("truncations", [])
+    log.append({"from_id": message_id, "prev_id": chat["messages"][idx - 1]["id"] if idx else None,
+                "ids": [m["id"] for m in chat["messages"][idx:]], "at": time.time()})
+    del log[:-20]
     chat["messages"] = chat["messages"][:idx]
     chat["compacted_upto"] = min(chat.get("compacted_upto", 0), idx)
     store.save_chat(chat)
+    _notify(chat_id)
     return {"ok": True}
 
 
@@ -362,6 +434,7 @@ async def turn(chat_id: str, body: TurnBody, request: Request) -> StreamingRespo
     _active[chat_id] = worker
 
     async def events():
+        _notify(chat_id)  # generating: true
         try:
             if _gpu_lock.locked():
                 yield _sse({"type": "status", "text": "Waiting for another chat to finish…"})
@@ -369,6 +442,8 @@ async def turn(chat_id: str, body: TurnBody, request: Request) -> StreamingRespo
                 async for event in worker.run(body.text, body.attachments):
                     if await request.is_disconnected():
                         worker.cancelled = True
+                    if event["type"] in {"user_saved", "done"}:
+                        _notify(chat_id)
                     yield _sse(event)
         except Exception as exc:
             _close_dangling_turn(chat_id, f"⚠️ {exc or exc.__class__.__name__}")
@@ -377,11 +452,86 @@ async def turn(chat_id: str, body: TurnBody, request: Request) -> StreamingRespo
             _close_dangling_turn(chat_id, "_(stopped)_")
         finally:
             _active.pop(chat_id, None)
+            _notify(chat_id)  # generating: false, plus any closing message
 
     return StreamingResponse(
         events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/chats/{chat_id}/events")
+async def chat_events(chat_id: str, request: Request, after: Optional[str] = None) -> StreamingResponse:
+    """Read-only live sync (SSE): finished messages, generating on/off, truncations."""
+    chat = _chat_or_404(chat_id)
+    start, missed = _resume_point(chat, after)
+    wake = asyncio.Event()
+    _watchers.setdefault(chat_id, set()).add(wake)
+
+    async def stream():
+        sent = [m["id"] for m in chat["messages"][:start]]
+        generating = None
+        try:
+            if missed:
+                yield _sse({"type": "truncated", "from_id": missed})
+            wake.set()  # first pass sends the catch-up and the current generating state
+            while True:
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=15)
+                except asyncio.TimeoutError:
+                    if await request.is_disconnected():
+                        return
+                    yield ": ping\n\n"
+                    continue
+                wake.clear()
+                try:
+                    current = store.load_chat(chat_id)
+                except (KeyError, FileNotFoundError):
+                    yield _sse({"type": "deleted"})
+                    return
+                msgs = current["messages"]
+                ids = [m["id"] for m in msgs]
+                keep = 0
+                while keep < len(sent) and keep < len(ids) and sent[keep] == ids[keep]:
+                    keep += 1
+                if keep < len(sent):
+                    yield _sse({"type": "truncated", "from_id": sent[keep]})
+                    sent = sent[:keep]
+                for m in msgs[keep:]:
+                    yield _sse({"type": "message", "message": _wire_message(m)})
+                    sent.append(m["id"])
+                now = chat_id in _active
+                if now != generating:
+                    generating = now
+                    yield _sse({"type": "generating", "value": now})
+        finally:
+            _watchers.get(chat_id, set()).discard(wake)
+            if not _watchers.get(chat_id):
+                _watchers.pop(chat_id, None)
+
+    return StreamingResponse(
+        stream(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/chats/{chat_id}/messages")
+async def chat_messages(chat_id: str, request: Request, after: Optional[str] = None):
+    """Polling fallback for the same sync; ETag/If-None-Match makes an unchanged poll a 304."""
+    chat = _chat_or_404(chat_id)
+    generating = chat_id in _active
+    etag = f'"{chat.get("updated", 0)}-{int(generating)}-{after or ""}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    if after:
+        start, missed = _resume_point(chat, after)
+    else:
+        start, missed = 0, None  # no cursor: the whole chat
+    return JSONResponse(
+        {"messages": [_wire_message(m) for m in chat["messages"][start:]],
+         "generating": generating, "truncated_from": missed},
+        headers={"ETag": etag},
     )
 
 
@@ -402,6 +552,8 @@ def build_uvicorn_run_kwargs() -> Dict[str, Any]:
     kwargs: Dict[str, Any] = {
         "host": os.getenv("APP_HOST", "0.0.0.0"),
         "port": int(os.getenv("APP_PORT") or os.getenv("PORT") or 8000),
+        # long-lived sync streams (nvim) would otherwise hold a shutdown open indefinitely
+        "timeout_graceful_shutdown": 3,
     }
     cert, key = os.getenv("SSL_CERTFILE", "").strip(), os.getenv("SSL_KEYFILE", "").strip()
     if cert and key:
