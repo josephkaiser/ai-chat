@@ -89,7 +89,11 @@ class ChatPatch(BaseModel):
 async def patch_chat(chat_id: str, body: ChatPatch) -> Dict[str, Any]:
     chat = _chat_or_404(chat_id)
     if body.title is not None:
-        chat["title"] = body.title.strip()[:120] or chat["title"]
+        title = body.title.strip()[:120]
+        if title:
+            chat["title"], chat["title_user"] = title, True  # the model leaves it alone from now on
+        else:
+            chat["title_user"] = False  # cleared: let the model title it again after the next reply
     store.save_chat(chat)
     return {"ok": True}
 

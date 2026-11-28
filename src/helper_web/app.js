@@ -749,6 +749,11 @@ async function send(override) {
           case "done":
             finalMessage = ev.message;
             break;
+          case "title":
+            S.chat.title = ev.title;
+            $("#chat-title").textContent = ev.title;
+            refreshChatList();
+            break;
           case "error":
             throw new Error(ev.text);
         }
@@ -810,15 +815,67 @@ $("#toggle-panel").onclick = () => {
     store("hidePanel", app.classList.contains("no-panel") ? "1" : "");
   }
 };
-$("#toggle-sidebar").onclick = () => $("#app").classList.toggle("show-sidebar");
-$("#chat-title").onclick = async () => {
-  if (!S.chatId) return;
-  const title = window.prompt("Rename chat", S.chat.title);
-  if (!title) return;
-  await api(`/api/chats/${S.chatId}`, { method: "PATCH", json: { title } });
-  S.chat.title = title;
-  $("#chat-title").textContent = title;
-  refreshChatList();
+// chats sidebar: an overlay on phones, a column that can be hidden (and stays hidden) elsewhere
+function toggleSidebar() {
+  const app = $("#app");
+  if (window.matchMedia("(max-width: 760px)").matches) app.classList.toggle("show-sidebar");
+  else {
+    app.classList.toggle("no-sidebar");
+    store("hideSidebar", app.classList.contains("no-sidebar") ? "1" : "");
+  }
+}
+$("#toggle-sidebar").onclick = toggleSidebar;
+$("#close-sidebar").onclick = toggleSidebar;
+if (store("hideSidebar") === "1") $("#app").classList.add("no-sidebar");
+$("#files-info").onclick = () => {
+  const hint = $("#files-hint");
+  hint.hidden = !hint.hidden;
+  $("#files-info").setAttribute("aria-expanded", String(!hint.hidden));
+};
+// click the title to rename in place: Enter or click away saves, Escape cancels,
+// saving it empty hands naming back to the model
+$("#chat-title").onclick = () => {
+  const h = $("#chat-title");
+  if (!S.chatId || h.isContentEditable) return;
+  const before = S.chat.title || "";
+  h.contentEditable = "plaintext-only";
+  h.classList.add("editing");
+  h.focus();
+  document.getSelection().selectAllChildren(h);
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    h.contentEditable = "false";
+    h.classList.remove("editing");
+    const title = h.textContent.replace(/\s+/g, " ").trim();
+    if (!save || title === before) { h.textContent = before || "New chat"; return; }
+    await api(`/api/chats/${S.chatId}`, { method: "PATCH", json: { title } });
+    if (title) S.chat.title = title;
+    h.textContent = S.chat.title || "New chat";
+    if (!title) toast("Title will be rewritten after the next reply");
+    refreshChatList();
+  };
+  h.onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); finish(true); }
+    else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+  };
+  h.onblur = () => finish(true);
+};
+// theme: auto (follow the system) -> light -> dark
+const THEMES = { auto: ["◐", "follow system"], light: ["☀", "light (latte)"], dark: ["☾", "dark (mocha)"] };
+function applyTheme(theme) {
+  if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+  else { delete document.documentElement.dataset.theme; theme = "auto"; }
+  const [icon, label] = THEMES[theme];
+  $("#toggle-theme").textContent = icon;
+  $("#toggle-theme").title = `Theme: ${label} — click to change`;
+  store("theme", theme);
+}
+applyTheme(store("theme") || "auto");
+$("#toggle-theme").onclick = () => {
+  const order = ["auto", "light", "dark"];
+  applyTheme(order[(order.indexOf(store("theme") || "auto") + 1) % order.length]);
 };
 $("#thinking").checked = store("thinking") !== "0";
 $("#thinking").addEventListener("change", (e) => store("thinking", e.target.checked ? "1" : "0"));

@@ -321,7 +321,47 @@ class Turn:
         store.save_chat(chat)
         yield {"type": "done", "message": assistant}
 
+        # Title: written by the model after the first reply, re-checked after each follow-up,
+        # unless the user named the chat themselves.
+        if not chat.get("title_user") and clean and finish != "cancelled":
+            first_user = next((m for m in chat["messages"] if m["role"] == "user"), user_msg)
+            current = chat.get("title", "")
+            title = await self._smart_title(
+                first_user.get("content", ""), user_text, clean,
+                current=current if len(chat["messages"]) > 2 else "",
+            )
+            chat = store.load_chat(self.chat_id)
+            if title and title != current and not chat.get("title_user"):  # not renamed meanwhile
+                chat["title"] = title
+                store.save_chat(chat)
+                yield {"type": "title", "title": title}
+
     # -- pieces --
+
+    async def _smart_title(self, first_text: str, user_text: str, reply: str, current: str = "") -> str:
+        """A short topic title for the sidebar; empty on any failure (the current title stays).
+
+        With `current` set (a follow-up), the model keeps it unless the conversation has moved on.
+        """
+        ask = ("Write a 3-7 word title naming the topic of this conversation, like a document title. "
+               "No quotes, no trailing punctuation. Output only the title.")
+        convo = f"Assistant: {_short(reply, 1200)}"
+        if current:
+            ask += (f" The current title is: {current}. If it still describes the conversation, "
+                    "output it exactly as is; change it only if the topic has clearly shifted or broadened.")
+            convo = f"First user message: {_short(first_text, 600)}\n\nLatest user message: {_short(user_text, 800)}\n\n{convo}"
+        else:
+            convo = f"User: {_short(user_text, 1500)}\n\n{convo}"
+        try:
+            raw = await llm.complete(
+                [{"role": "system", "content": ask}, {"role": "user", "content": convo}],
+                max_tokens=1200,
+            )
+        except Exception:
+            return ""
+        line = next((l for l in raw.splitlines() if l.strip()), "")
+        line = line.strip().strip("\"'`*#").rstrip(".").strip()
+        return _short(line, 70) if line else ""
 
     async def _safe_tokens(self, msg: Dict[str, Any]) -> int:
         return await _message_tokens(msg)

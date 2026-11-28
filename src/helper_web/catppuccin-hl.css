@@ -1,0 +1,22 @@
+/* highlight.js in Catppuccin, same groups as catppuccin.nvim; colors come from style.css. */
+pre code.hljs { display: block; overflow-x: auto; padding: 1em; }
+code.hljs { padding: 3px 5px; }
+.hljs { color: var(--ctp-text); background: var(--code-bg); }
+.hljs-keyword, .hljs-meta .hljs-keyword, .hljs-doctag, .hljs-template-tag, .hljs-selector-tag { color: var(--ctp-mauve); }
+.hljs-string, .hljs-meta .hljs-string, .hljs-addition, .hljs-char.escape_ { color: var(--ctp-green); }
+.hljs-number, .hljs-literal, .hljs-built_in, .hljs-variable.constant_ { color: var(--ctp-peach); }
+.hljs-title.function_, .hljs-title.function_.invoke__, .hljs-section, .hljs-link { color: var(--ctp-blue); }
+.hljs-title, .hljs-title.class_, .hljs-type, .hljs-class .hljs-title { color: var(--ctp-yellow); }
+.hljs-params { color: var(--ctp-maroon); }
+.hljs-attr, .hljs-property, .hljs-attribute, .hljs-selector-attr { color: var(--ctp-lavender); }
+.hljs-tag .hljs-attr, .hljs-selector-class, .hljs-selector-id { color: var(--ctp-teal); }
+.hljs-name, .hljs-tag { color: var(--ctp-mauve); }
+.hljs-variable, .hljs-template-variable, .hljs-variable.language_ { color: var(--ctp-red); }
+.hljs-operator, .hljs-symbol { color: var(--ctp-sky); }
+.hljs-regexp, .hljs-meta, .hljs-subst { color: var(--ctp-pink); }
+.hljs-comment, .hljs-quote { color: var(--ctp-overlay2); font-style: italic; }
+.hljs-punctuation { color: var(--ctp-overlay2); }
+.hljs-deletion { color: var(--ctp-red); }
+.hljs-bullet { color: var(--ctp-teal); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: bold; }

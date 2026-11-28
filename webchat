@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Lightweight web chat: runs the helper app straight from this repo (no Docker, no systemd unit)
+# against Inkling 2 Mini on the existing `coding-llm` server.
+#   ./webchat [start]   start in the background (survives the shell/nvim that started it)
+#   ./webchat stop      stop the web app (never touches coding-llm)
+#   ./webchat status
+# From nvim:  :!~/prod/ai-chat/webchat
+# coding-llm is only started if it's off, the same way nvim does it; it is never stopped or changed.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+PORT="${WEBCHAT_PORT:-8080}"
+MODEL_URL="${INKLING_URL:-http://100.121.251.4:8000/v1}"
+UNIT="${INKLING_UNIT:-coding-llm}"
+DATA="$DIR/data/helper"
+PIDFILE="$DIR/data/webchat.pid"
+LOG="$DIR/data/webchat.log"
+
+running() { [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+
+urls() {
+    echo "  http://localhost:$PORT"
+    local ts
+    ts="$(tailscale ip -4 2>/dev/null | head -1 || true)"
+    [[ -n "$ts" ]] && echo "  http://$ts:$PORT"
+    return 0
+}
+
+start() {
+    if running; then echo "Web chat already running (pid $(cat "$PIDFILE"))."; urls; return; fi
+    if ss -ltn "sport = :$PORT" | grep -q LISTEN; then
+        echo "Port $PORT is in use (the Docker app? './chat stop'). Or pick one: WEBCHAT_PORT=8090 ./webchat" >&2
+        exit 1
+    fi
+    mkdir -p "$DATA"
+    if [[ ! -w "$DATA" ]] || find "$DATA" ! -writable -print -quit | grep -q .; then
+        echo "Chat data in $DATA is owned by root (the Docker app wrote it). Fix once with:" >&2
+        echo "  sudo chown -R $(id -un): $DATA" >&2
+        exit 1
+    fi
+    if [[ ! -x "$DIR/.venv/bin/python" ]]; then
+        echo "Creating .venv (one time)..."
+        uv venv -q -p python3 "$DIR/.venv"
+        uv pip install -q -p "$DIR/.venv" fastapi "uvicorn[standard]" python-multipart httpx python-docx openpyxl
+    fi
+    if ! systemctl --user is-active --quiet "$UNIT"; then
+        echo "Starting $UNIT (Inkling)..."
+        systemctl --user start "$UNIT"
+    fi
+
+    cd "$DIR"
+    VLLM_HOST="$MODEL_URL" HELPER_VISION=0 HELPER_DATA_ROOT="$DATA" APP_PORT="$PORT" PYTHONUNBUFFERED=1 \
+        setsid nohup "$DIR/.venv/bin/python" app.py >"$LOG" 2>&1 < /dev/null &
+    echo $! >"$PIDFILE"
+
+    for _ in $(seq 50); do
+        curl -fsS --max-time 1 "http://localhost:$PORT/api/status" >/dev/null 2>&1 && break
+        running || { echo "Web chat failed to start; see $LOG" >&2; tail -5 "$LOG" >&2; exit 1; }
+        sleep 0.2
+    done
+    echo "Web chat running (pid $(cat "$PIDFILE"), log data/webchat.log):"
+    urls
+    curl -fsS --max-time 2 "${MODEL_URL}/models" >/dev/null 2>&1 \
+        || echo "Inkling is still loading; the page shows when it's ready (tail -f ~/prod/coding_llm/vllm.log)."
+}
+
+stop() {
+    if running; then
+        kill "$(cat "$PIDFILE")" && rm -f "$PIDFILE"
+        echo "Web chat stopped. ($UNIT left as is.)"
+    else
+        rm -f "$PIDFILE"
+        echo "Web chat not running."
+    fi
+}
+
+case "${1:-start}" in
+    start) start ;;
+    stop) stop ;;
+    status) if running; then echo "running (pid $(cat "$PIDFILE"))"; urls; else echo "stopped"; fi ;;
+    *) echo "usage: ./webchat [start|stop|status]" >&2; exit 2 ;;
+esac

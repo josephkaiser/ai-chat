@@ -47,3 +47,10 @@ MAX_IMAGES_IN_CONTEXT = _int("HELPER_MAX_IMAGES", 4)
 TEMPERATURE = float(os.getenv("HELPER_TEMPERATURE", "1.0"))
 TOP_P = float(os.getenv("HELPER_TOP_P", "0.95"))
 TOP_K = _int("HELPER_TOP_K", 64)
+
+# Inkling 2 Mini always reasons; how much is set per request with reasoning_effort
+# (none|minimal|low|medium|high|xhigh|max). On 16 coding prompts low took ~2.4 s, high ~6.4 s;
+# none still reasoned and once returned an empty answer, so internal passes use minimal.
+INKLING_EFFORT_THINK = os.getenv("HELPER_INKLING_EFFORT_THINK", "high").strip()
+INKLING_EFFORT_FAST = os.getenv("HELPER_INKLING_EFFORT_FAST", "low").strip()
+INKLING_EFFORT_INTERNAL = os.getenv("HELPER_INKLING_EFFORT_INTERNAL", "minimal").strip()

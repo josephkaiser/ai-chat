@@ -4,14 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Helper</title>
+<script>
+  // apply the saved theme before first paint (auto = follow the system)
+  try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}
+</script>
 <link rel="stylesheet" href="/static/style.css">
-<link rel="stylesheet" href="/static/vendor/hl-dark.css" media="(prefers-color-scheme: dark)">
-<link rel="stylesheet" href="/static/vendor/hl-light.css" media="(prefers-color-scheme: light)">
+<link rel="stylesheet" href="/static/catppuccin-hl.css">
 </head>
 <body>
 <div id="app">
   <aside id="sidebar">
-    <button id="new-chat" class="primary" title="New chat (Ctrl+Shift+O)">＋ New chat</button>
+    <div class="sidebar-head">
+      <button id="new-chat" class="primary" title="New chat (Ctrl+Shift+O)">＋ New chat</button>
+      <button id="close-sidebar" class="icon" title="Hide chats" aria-label="Hide chats">«</button>
+    </div>
     <nav id="chat-list" aria-label="Chats"></nav>
     <div id="model-status" class="muted small"></div>
   </aside>
@@ -24,6 +30,7 @@
         <div class="bar"><span></span></div>
         <span class="label small muted"></span>
       </div>
+      <button id="toggle-theme" class="icon" title="Theme: follow system">◐</button>
       <button id="toggle-panel" class="icon" title="Files & memory">▤</button>
     </header>
 
@@ -41,7 +48,7 @@
       <div class="row">
         <button type="button" id="attach" class="icon" title="Attach files">📎</button>
         <input type="file" id="file-input" multiple hidden>
-        <textarea id="input" rows="1" placeholder="Message — Enter to send, Shift+Enter for newline. Paste or drop files anywhere."></textarea>
+        <textarea id="input" rows="1" placeholder="Prompt" title="Enter to send, Shift+Enter for newline. Paste or drop files anywhere."></textarea>
         <button type="submit" id="send" class="primary">Send</button>
       </div>
       <div class="row options small">
@@ -57,10 +64,12 @@
     <section>
       <div class="panel-head">
         <h3>Files</h3>
+        <button id="files-info" class="info" type="button" aria-label="How files are used" aria-expanded="false"
+          title="Checked files are in context every turn. If they don't all fit, the overflow is read in passes and summarised into memory.">i</button>
         <span id="files-total" class="small muted"></span>
       </div>
+      <p id="files-hint" class="small muted hint" hidden>Checked files are in context every turn. If they don't all fit, the overflow is read in passes and summarised into memory.</p>
       <div id="file-list"></div>
-      <p class="small muted hint">Checked files are in context every turn. If they don't all fit, the overflow is read in passes and summarised into memory.</p>
     </section>
     <section class="grow">
       <div class="panel-head">

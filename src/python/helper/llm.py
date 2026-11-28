@@ -44,6 +44,10 @@ async def model_info(refresh: bool = False) -> Dict[str, Any]:
     return _model_info
 
 
+def is_inkling(model_id: str) -> bool:
+    return "inkling" in (model_id or "").lower()
+
+
 def estimate_tokens(text: str) -> int:
     # Gemma's tokenizer averages ~3.6 chars/token on mixed prose+code.
     return max(1, int(len(text) / 3.6)) if text else 0
@@ -101,20 +105,34 @@ async def stream_chat(
     max_tokens: int,
     thinking: bool,
     temperature: Optional[float] = None,
+    internal: bool = False,
 ) -> AsyncIterator[Dict[str, str]]:
     """Yield {"type": "reasoning"|"content", "text": ...} deltas, then {"type": "done", "finish_reason"}."""
     info = await model_info()
+    model_id = info.get("id") or config.MODEL_NAME
     body = {
-        "model": info.get("id") or config.MODEL_NAME,
+        "model": model_id,
         "messages": messages,
         "stream": True,
         "max_tokens": max(16, max_tokens),
-        "temperature": config.TEMPERATURE if temperature is None else temperature,
-        "top_p": config.TOP_P,
-        "top_k": config.TOP_K,
-        "chat_template_kwargs": {"enable_thinking": bool(thinking)},
         "skip_special_tokens": True,
     }
+    if is_inkling(model_id):
+        # Model card sampling: temperature 1.0 and nothing else. Its template ignores
+        # enable_thinking; reasoning depth is reasoning_effort instead.
+        if internal:
+            effort = config.INKLING_EFFORT_INTERNAL
+        else:
+            effort = config.INKLING_EFFORT_THINK if thinking else config.INKLING_EFFORT_FAST
+        body["temperature"] = 1.0
+        body["chat_template_kwargs"] = {"reasoning_effort": effort}
+    else:
+        body.update(
+            temperature=config.TEMPERATURE if temperature is None else temperature,
+            top_p=config.TOP_P,
+            top_k=config.TOP_K,
+            chat_template_kwargs={"enable_thinking": bool(thinking)},
+        )
     finish_reason = None
     async with client().stream("POST", f"{config.VLLM_HOST}/chat/completions", json=body) as resp:
         if resp.status_code >= 400:
@@ -143,9 +161,11 @@ async def stream_chat(
 
 
 async def complete(messages: List[Dict[str, Any]], *, max_tokens: int, temperature: float = 0.3) -> str:
-    """Non-thinking, low-temperature completion used for internal passes (notes, compaction)."""
+    """Non-thinking (Inkling: minimal effort), low-temperature completion for internal passes (notes, compaction)."""
     parts: List[str] = []
-    async for event in stream_chat(messages, max_tokens=max_tokens, thinking=False, temperature=temperature):
+    async for event in stream_chat(
+        messages, max_tokens=max_tokens, thinking=False, temperature=temperature, internal=True
+    ):
         if event["type"] == "content":
             parts.append(event["text"])
     return "".join(parts).strip()

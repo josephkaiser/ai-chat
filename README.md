@@ -41,6 +41,26 @@ Useful commands:
 
 `./chat` also supports chained commands like `./chat install start` and `./chat stop install start`.
 
+## Web chat on Inkling 2 Mini (`./webchat`)
+
+`./webchat` runs the helper straight from this repo (no Docker, no systemd unit) against **Inkling 2 Mini** on the
+existing `coding-llm` server, the same one nvim uses (`~/prod/coding_llm/inklingstart.py`, patched vLLM from
+`~/prod/inkling/vllm`).
+
+```bash
+./webchat          # start in the background on http://localhost:8080 (also from nvim: :!~/prod/ai-chat/webchat)
+./webchat status
+./webchat stop     # stops the web app only
+```
+
+- First run creates `.venv` with six packages (`uv`, default `python3`). Logs go to `data/webchat.log`.
+- `coding-llm` is started only if it's off and never stopped or changed. Free the GPU with
+  `systemctl --user stop coding-llm`.
+- 64k context, text only (no vision encoder fits next to the model on 24 GB).
+- The **Think** toggle sets `reasoning_effort` (on: `high`, off: `low`); internal passes (notes, compaction, titles) use
+  `minimal`. Override with `HELPER_INKLING_EFFORT_THINK|FAST|INTERNAL`. Sampling follows the model card: temperature 1.0.
+- `WEBCHAT_PORT`, `INKLING_URL` and `INKLING_UNIT` override the defaults.
+
 ## Helper Mode (default)
 
 The app now boots a lean, all-purpose helper (`src/python/helper/`, UI in `src/helper_web/`) on
