@@ -1,0 +1,25 @@
+# Web chat (ai-chat helper UI) on Inkling 2 Mini, as a user unit like coding-llm:
+#   systemctl --user start|stop|status|restart webchat     (or ./webchat start|stop|status)
+#   tail -f ~/prod/ai-chat/data/webchat.log
+# Starting it also starts coding-llm (Wants=); stopping it leaves coding-llm running.
+# Not enabled: runs only when asked. Linked by `./webchat install` (systemctl --user link).
+[Unit]
+Description=AI chat web UI on Inkling (ai-chat/webchat)
+Wants=coding-llm.service
+After=coding-llm.service
+
+[Service]
+WorkingDirectory=%h/prod/ai-chat
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/prod/ai-chat/webchat run
+# truncated on each start, like coding-llm's vllm.log
+StandardOutput=truncate:%h/prod/ai-chat/data/webchat.log
+StandardError=inherit
+# the app gives open streams 3 s, then exits
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
