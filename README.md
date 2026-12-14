@@ -56,10 +56,16 @@ existing `coding-llm` server, the same one nvim uses (`~/prod/coding_llm/inkling
 - First run creates `.venv` with six packages (`uv`, default `python3`). Logs go to `data/webchat.log`.
 - `coding-llm` is started only if it's off and never stopped or changed. Free the GPU with
   `systemctl --user stop coding-llm`.
-- 64k context, text only (no vision encoder fits next to the model on 24 GB).
+- Images on: drop or paste as many as you like (each up to the upload limit). The server takes one image per
+  request (`HELPER_MAX_IMAGES=1`, matching vLLM's `--limit-mm-per-prompt`), so a message with more is looked at in
+  batches: one vision pass per image writes notes (text transcribed), saved to `memory.md`, and the answer is written
+  from those notes. Later turns use the notes instead of re-sending the pixels.
 - The **Think** toggle sets `reasoning_effort` (on: `high`, off: `low`); internal passes (notes, compaction, titles) use
   `minimal`. Override with `HELPER_INKLING_EFFORT_THINK|FAST|INTERNAL`. Sampling follows the model card: temperature 1.0.
 - `WEBCHAT_PORT`, `INKLING_URL` and `INKLING_UNIT` override the defaults.
+- Whichever model coding-llm serves is used (`~/.local/state/coding-llm/model`). On **Qwen4 35B-A3B** (`qwen4`) the
+  Think toggle sends `reasoning_effort` `high`/`off`, internal passes `off`; sampling from its generation config
+  (temperature 1.0, top_p 0.95, top_k 20). Override with `HELPER_QWEN4_EFFORT_THINK|FAST|INTERNAL`.
 
 ### nvim sync: import, then read web turns back
 

@@ -42,6 +42,7 @@ MEMORY_TOKENS_MAX = _int("HELPER_MEMORY_TOKENS_MAX", 6000)
 UPLOAD_MAX_BYTES = _int("HELPER_UPLOAD_MAX_BYTES", 200 * 1024 * 1024)
 EXTRACT_MAX_CHARS = _int("HELPER_EXTRACT_MAX_CHARS", 8_000_000)
 VISION_ENABLED = _flag("HELPER_VISION", True)
+# images one request can carry (vLLM --limit-mm-per-prompt); more on one message are looked at in batches
 MAX_IMAGES_IN_CONTEXT = _int("HELPER_MAX_IMAGES", 4)
 
 TEMPERATURE = float(os.getenv("HELPER_TEMPERATURE", "1.0"))
@@ -54,3 +55,8 @@ TOP_K = _int("HELPER_TOP_K", 64)
 INKLING_EFFORT_THINK = os.getenv("HELPER_INKLING_EFFORT_THINK", "high").strip()
 INKLING_EFFORT_FAST = os.getenv("HELPER_INKLING_EFFORT_FAST", "low").strip()
 INKLING_EFFORT_INTERNAL = os.getenv("HELPER_INKLING_EFFORT_INTERNAL", "minimal").strip()
+
+# Qwen4 35B-A3B: reasoning_effort per request (xhigh|high|low|off); off means no thinking at all.
+QWEN4_EFFORT_THINK = os.getenv("HELPER_QWEN4_EFFORT_THINK", "high").strip()
+QWEN4_EFFORT_FAST = os.getenv("HELPER_QWEN4_EFFORT_FAST", "off").strip()
+QWEN4_EFFORT_INTERNAL = os.getenv("HELPER_QWEN4_EFFORT_INTERNAL", "off").strip()

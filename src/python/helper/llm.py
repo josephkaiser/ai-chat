@@ -48,6 +48,10 @@ def is_inkling(model_id: str) -> bool:
     return "inkling" in (model_id or "").lower()
 
 
+def is_qwen4(model_id: str) -> bool:
+    return "qwen4" in (model_id or "").lower().replace("-", "").replace("_", "")
+
+
 def estimate_tokens(text: str) -> int:
     # Gemma's tokenizer averages ~3.6 chars/token on mixed prose+code.
     return max(1, int(len(text) / 3.6)) if text else 0
@@ -126,6 +130,20 @@ async def stream_chat(
             effort = config.INKLING_EFFORT_THINK if thinking else config.INKLING_EFFORT_FAST
         body["temperature"] = 1.0
         body["chat_template_kwargs"] = {"reasoning_effort": effort}
+    elif is_qwen4(model_id):
+        # Its encoder takes reasoning_effort (xhigh|high|low|off) and rejects enable_thinking=True
+        # next to the server's default reasoning_effort "off", so only the effort is sent.
+        # Sampling from generation_config.json.
+        if internal:
+            effort = config.QWEN4_EFFORT_INTERNAL
+        else:
+            effort = config.QWEN4_EFFORT_THINK if thinking else config.QWEN4_EFFORT_FAST
+        body.update(
+            temperature=config.TEMPERATURE if temperature is None else temperature,
+            top_p=0.95,
+            top_k=20,
+            chat_template_kwargs={"reasoning_effort": effort},
+        )
     else:
         body.update(
             temperature=config.TEMPERATURE if temperature is None else temperature,

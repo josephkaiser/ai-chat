@@ -9,6 +9,8 @@ When the material doesn't fit:
     * old turns are summarised into memory.md and dropped from the prompt
     * files that don't fit are read in chunks; each pass extracts notes relevant to the request,
       the notes are saved to memory.md, and the final answer is written from those notes
+    * images beyond what the server takes per request are looked at in batches; each pass writes
+      notes on its images, saved to memory.md, and the answer is written from those notes
     * memory.md itself is condensed when it outgrows its budget
 """
 
@@ -41,6 +43,10 @@ READ_PASS_PROMPT = """You are reading one part of a large body of material on be
 Extract everything from THIS PART that is relevant or plausibly useful for the request: facts, figures, names, definitions, decisions, errors, code (verbatim when short), and exact short quotes. Always note where it came from (file name plus page/section/line/function as available). If the request is broad (summarise / review / explain), capture the structure and key points of this part instead.
 
 Be dense and factual. No preamble, no commentary about the task. Record only what IS in this part — never write that something is absent or "not mentioned". Lines carry ⟨L123⟩ markers every 10 lines (markers are not part of the file): cite line numbers by counting from the nearest marker. If this part has nothing useful, reply with exactly: NONE"""
+
+IMAGE_PASS_PROMPT = """You are looking at some of the images the user attached, on behalf of an assistant that cannot see them. The assistant must answer the user's request below using only your notes.
+
+For each image, under its file name: describe what it shows, transcribe all legible text, numbers, code and UI labels verbatim, and note everything relevant or plausibly useful for the request (layout, charts and their values, errors, people/objects, differences). If the request is broad, describe each image fully. Be dense and factual. Do not answer the request. No preamble."""
 
 COMPACT_PROMPT = """Summarise the following earlier conversation turns for long-term memory. Keep: what the user asked for, decisions made, important facts/numbers/names, code or text that was produced (describe it; keep short key snippets), preferences the user expressed, and anything left unresolved. Drop pleasantries and redundancy. Write terse markdown bullets."""
 
@@ -262,6 +268,44 @@ class Turn:
             memory = store.read_memory(self.chat_id)
             yield {"type": "memory"}
 
+        # 4b. More images on this message than one request can carry: look at them in batches.
+        new_images = [a for a in attachments if a["kind"] == "image"] if config.VISION_ENABLED else []
+        batched: List[Dict[str, Any]] = []
+        if len(new_images) > config.MAX_IMAGES_IN_CONTEXT:
+            batched = new_images
+            image_notes = ""
+            async for event in self._look_through(new_images, user_text, memory):
+                if event["type"] == "notes":
+                    image_notes = event["text"]
+                else:
+                    yield event
+                if self.cancelled:
+                    return
+            notes_cap = max(1024, budget - fixed - file_tokens - await llm.count_tokens(notes))
+            if await llm.count_tokens(image_notes) > notes_cap:
+                yield {"type": "status", "text": "Condensing image notes…"}
+                image_notes = await llm.complete(
+                    [
+                        {"role": "system", "content": "Condense these image notes, keeping every detail relevant to the request, all transcribed text that matters, and which image each detail is from. Output only the notes."},
+                        {"role": "user", "content": f"Request: {user_text}\n\n{image_notes}"},
+                    ],
+                    max_tokens=min(notes_cap, 8000),
+                )
+            store.append_memory(
+                self.chat_id,
+                f"Image notes for: {_short(user_text, 70)} ({len(new_images)} images)",
+                image_notes,
+            )
+            # later turns use these notes instead of re-sending the pixels
+            user_msg["images_batched"] = True
+            chat = store.load_chat(self.chat_id)
+            for m in chat["messages"]:
+                if m["id"] == user_msg["id"]:
+                    m["images_batched"] = True
+            store.save_chat(chat)
+            memory = store.read_memory(self.chat_id)
+            yield {"type": "memory"}
+
         # 5. Build the final prompt.
         system = SYSTEM_PROMPT
         manifest = []
@@ -281,7 +325,7 @@ class Turn:
             if msg is user_msg:
                 text = f"<memory.md>\n{memory.strip()}\n</memory.md>\n\n{text}"
             parts: List[Dict[str, Any]] = []
-            for att in msg.get("attachments") or []:
+            for att in [] if msg.get("images_batched") else msg.get("attachments") or []:
                 if att["kind"] == "image" and images_left > 0 and att["id"] in by_id:
                     part = _image_part(self.chat_id, att["id"])
                     if part:
@@ -299,7 +343,7 @@ class Turn:
             "prompt_tokens": prompt_tokens,
             "max_model_len": max_len,
             "verbatim": [f["name"] for f in verbatim],
-            "iterated": [f["name"] for f in overflow],
+            "iterated": [f["name"] for f in overflow] + [a["name"] for a in batched],
             "history_messages": len(history),
             "compacted_upto": chat.get("compacted_upto", 0),
         }
@@ -339,7 +383,7 @@ class Turn:
                 "prompt_tokens": prompt_tokens,
                 "seconds": round(elapsed, 1),
                 "ttft": round((first_token_at or time.time()) - started, 1),
-                "iterated": [f["name"] for f in overflow],
+                "iterated": [f["name"] for f in overflow] + [a["name"] for a in batched],
             },
         )
         chat = store.load_chat(self.chat_id)
@@ -424,6 +468,44 @@ class Turn:
                 collected.append(f"### {label}\n{note.strip()}")
                 yield {"type": "note", "label": label, "text": note.strip()}
         yield {"type": "notes", "text": "\n\n".join(collected) or "(nothing relevant found)"}
+
+    async def _look_through(
+        self, images: List[Dict[str, Any]], request: str, memory: str
+    ) -> AsyncIterator[Dict[str, Any]]:
+        per = max(1, config.MAX_IMAGES_IN_CONTEXT)
+        batches = [images[i:i + per] for i in range(0, len(images), per)]
+        collected: List[str] = []
+        for n, batch in enumerate(batches, 1):
+            if self.cancelled:
+                return
+            names = ", ".join(a["name"] for a in batch)
+            yield {"type": "status", "text": f"Looking at {names} — image pass {n}/{len(batches)}", "progress": [n, len(batches)]}
+            parts = [p for p in (_image_part(self.chat_id, a["id"]) for a in batch) if p]
+            if not parts:
+                continue
+            note = await llm.complete(
+                [
+                    {"role": "system", "content": IMAGE_PASS_PROMPT},
+                    {
+                        "role": "user",
+                        "content": parts + [{
+                            "type": "text",
+                            "text": (
+                                f"<memory.md>\n{memory.strip()}\n</memory.md>\n\nUser request: {request}\n\n"
+                                f"Images in this pass, in order: {names} (image {(n - 1) * per + 1}"
+                                f"{'' if len(batch) == 1 else f'–{(n - 1) * per + len(batch)}'} of {len(images)}).\n"
+                                "Write notes on these images only, one section per image headed by its file name."
+                            ),
+                        }],
+                    },
+                ],
+                max_tokens=2048,
+            )
+            if note.strip():
+                label = names if len(batch) == 1 else f"images {n}: {names}"
+                collected.append(f"### {label}\n{note.strip()}")
+                yield {"type": "note", "label": label, "text": note.strip()}
+        yield {"type": "notes", "text": "\n\n".join(collected) or "(no notes from the images)"}
 
     async def _compact(self, messages: List[Dict[str, Any]]) -> str:
         transcript = "\n\n".join(f"{m['role'].upper()}: {_history_text(m)}" for m in messages)
